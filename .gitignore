@@ -5,3 +5,4 @@ run.json
 slot*.json
 *.log
 test/out/
+obj/

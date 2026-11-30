@@ -13,7 +13,7 @@ Portable Windows app that routes all traffic through an SSH server (TUN, not a p
 .\build.ps1 -Harness   # also test\out\Harness.exe (non-elevated test build, mixed inbound instead of TUN)
 ```
 
-Uses the .NET Framework 4 compiler that ships with Windows. Run `SshTunnel.exe` with `sing-box.exe` next to it (needs admin).
+Uses the .NET Framework 4 compiler that ships with Windows. The logo is drawn in code (`src/Logo.cs`); the build renders it to `obj/app.ico` and embeds it. Run `SshTunnel.exe` with `sing-box.exe` next to it (needs admin).
 
 ## UDP
 

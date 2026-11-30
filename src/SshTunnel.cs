@@ -23,7 +23,7 @@ class Session
     public int ApiPort, Active, Refresh, Fails, Slow, Baseline, LastMs = -2;
     public string Secret;
     public bool SelectPending = true;
-    public DateTime DrainUntil, NextProbe;
+    public DateTime DrainUntil, NextProbe, Since = DateTime.Now;
 }
 
 class MainForm : Form
@@ -38,9 +38,16 @@ class MainForm : Form
 
     TextBox host = new TextBox(), port = new TextBox(), user = new TextBox(), pass = new TextBox(), key = new TextBox(),
         refresh = new TextBox(), udp = new TextBox(), direct = new TextBox(), log = new TextBox();
-    Button connectBtn = new Button(), browseBtn = new Button();
-    Label status = new Label();
+    IconButton browseBtn = new IconButton();
+    Header header = new Header();
+    PowerButton power = new PowerButton();
+    StatusText status = new StatusText();
+    Stat latency = new Stat { Title = "Latency" }, uptime = new Stat { Title = "Uptime" }, udpStat = new Stat { Title = "UDP" };
+    Segmented tabs = new Segmented { Items = new[] { "Connection", "Direct domains", "Log" } };
+    Panel[] pages = { new Panel(), new Panel(), new Panel() };
     NotifyIcon tray = new NotifyIcon();
+    Color trayColor = Color.Empty;
+    IntPtr trayHandle;
     readonly object gate = new object();
     Session cur;
     bool exiting;
@@ -49,58 +56,68 @@ class MainForm : Form
 
     MainForm()
     {
+        using (var g = CreateGraphics()) Theme.K = g.DpiX / 96f;
+        Func<float, int> S = Theme.S;
+        AutoScaleMode = AutoScaleMode.None;
         Text = "SSH Tunnel";
-        ClientSize = new Size(460, 612);
+        Font = Theme.Ui(9);
+        BackColor = Theme.Bg;
+        ForeColor = Theme.Text;
+        ClientSize = new Size(S(400), S(636));
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
-        Icon = SystemIcons.Shield;
+        StartPosition = FormStartPosition.CenterScreen;
+        Icon = AppIcon();
+        DoubleBuffered = true;
 
-        int y = 12;
-        AddRow("Host", host, ref y);
-        AddRow("Port", port, ref y);
-        AddRow("User", user, ref y);
-        AddRow("Password", pass, ref y);
+        header.SetBounds(S(20), S(16), S(360), S(44));
+        power.SetBounds(S(115), S(56), S(170), S(170));
+        power.Click += delegate { if (cur != null) Disconnect(); else Connect(); };
+        status.SetBounds(S(20), S(222), S(360), S(50));
+        int statW = S(113);
+        latency.SetBounds(S(20), S(282), statW, S(52));
+        uptime.SetBounds(S(20) + statW + S(10), S(282), statW, S(52));
+        udpStat.SetBounds(S(380) - statW, S(282), statW, S(52));
+        tabs.SetBounds(S(20), S(348), S(360), S(34));
+        Controls.AddRange(new Control[] { header, power, status, latency, uptime, udpStat, tabs });
+
+        foreach (var p in pages)
+        {
+            p.SetBounds(S(20), S(396), S(360), S(224));
+            p.BackColor = Theme.Bg;
+            Controls.Add(p);
+        }
         pass.UseSystemPasswordChar = true;
-        AddRow("Private key", key, ref y);
-        key.Width = 230;
-        browseBtn.Text = "...";
-        browseBtn.SetBounds(340, y - 32, 40, 23);
         browseBtn.Click += delegate
         {
-            var d = new OpenFileDialog();
+            if (cur != null) return;
+            var d = new OpenFileDialog { Title = "Private key" };
             if (d.ShowDialog() == DialogResult.OK) key.Text = d.FileName;
         };
-        Controls.Add(browseBtn);
-        AddRow("Refresh (min)", refresh, ref y);
-        refresh.Width = 50;
-        Controls.Add(new Label { Text = "new SSH connection every N min, 0 = only when slow", Left = 156, Top = y - 29, Width = 300 });
-        AddRow("UDP port", udp, ref y);
-        udp.Width = 50;
-        Controls.Add(new Label { Text = "server-side SOCKS port for UDP, 0 = block UDP", Left = 156, Top = y - 29, Width = 300 });
+        AddField(0, "Host", host, 0, 0, 260);
+        AddField(0, "Port", port, 270, 0, 90);
+        AddField(0, "User", user, 0, 58, 175);
+        AddField(0, "Password", pass, 185, 58, 175);
+        AddField(0, "Private key", key, 0, 116, 360, browseBtn);
+        AddField(0, "Refresh (min, 0 = when slow)", refresh, 0, 174, 175);
+        AddField(0, "UDP port (0 = block)", udp, 185, 174, 175);
 
-        Controls.Add(new Label { Text = "Direct domains (one per line, *.example.com allowed)", Left = 12, Top = y + 3, Width = 400 });
-        y += 24;
         direct.Multiline = true;
         direct.ScrollBars = ScrollBars.Vertical;
-        direct.SetBounds(12, y, 436, 80);
-        Controls.Add(direct);
-        y += 90;
-
-        connectBtn.SetBounds(100, y, 120, 30);
-        connectBtn.Click += delegate { if (cur != null) Disconnect(); else Connect(); };
-        Controls.Add(connectBtn);
-        status.SetBounds(232, y + 7, 220, 20);
-        Controls.Add(status);
-        y += 40;
+        direct.AcceptsReturn = true;
+        AddField(1, "Bypass the tunnel, one per line, *.site.com for subdomains", direct, 0, 0, 360, null, 224);
 
         log.Multiline = true;
         log.ReadOnly = true;
         log.ScrollBars = ScrollBars.Vertical;
-        log.Font = new Font("Consolas", 8);
-        log.SetBounds(12, y, 436, ClientSize.Height - y - 12);
-        Controls.Add(log);
+        log.WordWrap = true;
+        AddField(2, "", log, 0, 0, 360, null, 224);
+        log.Font = new Font("Consolas", 8.5f);
+        log.ForeColor = Theme.Muted;
 
-        tray.Icon = Icon;
+        tabs.Changed += i => { for (int j = 0; j < pages.Length; j++) pages[j].Visible = j == i; };
+        tabs.Selected = 0;
+
         tray.Text = "SSH Tunnel";
         tray.Visible = true;
         tray.DoubleClick += delegate { Show(); WindowState = FormWindowState.Normal; Activate(); };
@@ -114,6 +131,26 @@ class MainForm : Form
         UpdateUi();
     }
 
+    void AddField(int page, string caption, TextBox box, int x, int y, int w, Control extra = null, int h = 50)
+    {
+        var f = new Field(caption, box, extra);
+        f.SetBounds(Theme.S(x), Theme.S(y), Theme.S(w), Theme.S(h));
+        pages[page].Controls.Add(f);
+    }
+
+    static Icon AppIcon()
+    {
+        var res = typeof(MainForm).Assembly.GetManifestResourceStream("app.ico");
+        if (res != null) return new Icon(res);
+        using (var bmp = Logo.Render(32)) return Icon.FromHandle(bmp.GetHicon());
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        Theme.DarkTitleBar(Handle);
+    }
+
     protected override void OnLoad(EventArgs e)
     {
         base.OnLoad(e);
@@ -121,26 +158,63 @@ class MainForm : Form
         UpdateUi();
     }
 
-    void AddRow(string label, TextBox box, ref int y)
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern bool DestroyIcon(IntPtr handle);
+
+    void SetTray(Color dot, string text)
     {
-        Controls.Add(new Label { Text = label, Left = 12, Top = y + 3, Width = 85 });
-        box.SetBounds(100, y, 280, 23);
-        Controls.Add(box);
-        y += 32;
+        tray.Text = text.Length > 63 ? text.Substring(0, 63) : text;
+        if (dot == trayColor) return;
+        trayColor = dot;
+        int n = SystemInformation.SmallIconSize.Width;
+        using (var bmp = Logo.Render(n))
+        {
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                float d = n * 0.5f;
+                using (var ring = new SolidBrush(Theme.Bg)) g.FillEllipse(ring, n - d, n - d, d, d);
+                using (var b = new SolidBrush(dot)) g.FillEllipse(b, n - d + n * 0.08f, n - d + n * 0.08f, d - n * 0.16f, d - n * 0.16f);
+            }
+            var h = bmp.GetHicon();
+            tray.Icon = Icon.FromHandle(h);
+            if (trayHandle != IntPtr.Zero) DestroyIcon(trayHandle);
+            trayHandle = h;
+        }
     }
 
     void UpdateUi()
     {
-        if (InvokeRequired) { BeginInvoke((Action)UpdateUi); return; }
+        if (InvokeRequired) { if (IsHandleCreated) BeginInvoke((Action)UpdateUi); return; }
         var s = cur;
-        connectBtn.Text = s != null ? "Disconnect" : "Connect";
-        foreach (var c in new Control[] { host, port, user, pass, key, browseBtn, refresh, udp, direct }) c.Enabled = s == null;
-        if (s == null) { status.Text = "Disconnected"; status.ForeColor = Color.Gray; }
-        else if (!Running(s.Outer)) { status.Text = "Restarting (traffic blocked)"; status.ForeColor = Color.DarkOrange; }
-        else if (s.LastMs == -2) { status.Text = "Connecting SSH..."; status.ForeColor = Color.DarkOrange; }
-        else if (s.LastMs == -1) { status.Text = "SSH down (traffic blocked)"; status.ForeColor = Color.Red; }
-        else { status.Text = "Tunnel active (" + s.LastMs + " ms)"; status.ForeColor = Color.Green; }
-        tray.Text = "SSH Tunnel - " + status.Text;
+        bool locked = s != null;
+        foreach (var t in new[] { host, port, user, pass, key, refresh, udp, direct })
+        {
+            t.ReadOnly = locked;
+            t.ForeColor = locked ? Theme.Muted : Theme.Text;
+        }
+        browseBtn.Enabled = !locked;
+        header.SetSubtitle(user.Text.Trim() == "" ? "Not configured" : user.Text.Trim() + "@" + host.Text.Trim() + ":" + port.Text.Trim());
+        udpStat.Set(udp.Text.Trim() == "" || udp.Text.Trim() == "0" ? "Blocked" : "On", udp.Text.Trim() == "" || udp.Text.Trim() == "0" ? Theme.Muted : Theme.Accent);
+
+        string title, sub;
+        Color c;
+        if (s == null) { power.State = PowerButton.Mode.Off; title = "Disconnected"; sub = "Click the button to connect"; c = Theme.Muted; }
+        else if (!Running(s.Outer)) { power.State = PowerButton.Mode.Busy; title = "Restarting"; sub = "Traffic is blocked until the tunnel is back"; c = Theme.Amber; }
+        else if (s.LastMs == -2) { power.State = PowerButton.Mode.Busy; title = "Connecting"; sub = "Opening SSH connection..."; c = Theme.Amber; }
+        else if (s.LastMs == -1) { power.State = PowerButton.Mode.Down; title = "SSH unreachable"; sub = "Traffic is blocked, retrying"; c = Theme.Red; }
+        else { power.State = PowerButton.Mode.On; title = "Protected"; sub = "All traffic goes through " + host.Text.Trim(); c = Theme.Green; }
+        status.Set(title, sub, power.State == PowerButton.Mode.Off ? Theme.Text : c);
+
+        if (s != null && s.LastMs >= 0) latency.Set(s.LastMs + " ms", s.LastMs < 600 ? Theme.Green : s.LastMs < 1500 ? Theme.Amber : Theme.Red);
+        else latency.Set("-", Theme.Muted);
+        if (s != null)
+        {
+            var up = DateTime.Now - s.Since;
+            uptime.Set(((int)up.TotalHours).ToString("00") + ":" + up.Minutes.ToString("00") + ":" + up.Seconds.ToString("00"), Theme.Text);
+        }
+        else uptime.Set("-", Theme.Muted);
+        SetTray(c, "SSH Tunnel - " + title);
     }
 
     void Log(string line)
@@ -257,6 +331,7 @@ class MainForm : Form
         {
             s.LastMs = ms;
             s.Fails = 0;
+            if (s.Baseline == 0) s.NextProbe = DateTime.Now.AddSeconds(1);
             s.Baseline = s.Baseline == 0 ? ms : Math.Min(s.Baseline, ms);
             s.Slow = ms > Math.Max(1500, 4 * s.Baseline) ? s.Slow + 1 : 0;
             if (s.Slow >= 3) reason = "slow (" + ms + " ms, best " + s.Baseline + " ms)";

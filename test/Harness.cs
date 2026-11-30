@@ -20,6 +20,37 @@ static class Harness
         set("direct", "*.example.com\r\nip-api.com\r\nfoo*.org");
         string mode = a.Length > 8 ? a[8] : "";
         if (mode == "") f.Shown += delegate { t.GetMethod("Connect", bf).Invoke(f, null); };
+        else if (mode == "shot")
+        {
+            string dir = a[9];
+            var tabs = t.GetField("tabs", bf).GetValue(f);
+            var sel = tabs.GetType().GetProperty("Selected");
+            Action<string> shot = name =>
+            {
+                using (var bmp = new System.Drawing.Bitmap(f.ClientSize.Width, f.ClientSize.Height))
+                {
+                    using (var g = System.Drawing.Graphics.FromImage(bmp)) g.Clear(f.BackColor);
+                    for (int i = f.Controls.Count - 1; i >= 0; i--)
+                        if (f.Controls[i].Visible) f.Controls[i].DrawToBitmap(bmp, f.Controls[i].Bounds);
+                    bmp.Save(System.IO.Path.Combine(dir, name + ".png"));
+                }
+            };
+            var steps = new Action[] {
+                () => shot("off"),
+                () => t.GetMethod("Connect", bf).Invoke(f, null),
+                null, null, null, null, null, null,
+                () => shot("on"),
+                () => sel.SetValue(tabs, 1, null),
+                () => shot("domains"),
+                () => sel.SetValue(tabs, 2, null),
+                () => shot("log"),
+                () => { t.GetMethod("Disconnect", bf).Invoke(f, null); Application.Exit(); }
+            };
+            int step = 0;
+            var timer = new Timer { Interval = 2000 };
+            timer.Tick += delegate { if (step < steps.Length) { if (steps[step] != null) steps[step](); step++; } };
+            timer.Start();
+        }
         else if (mode == "disconnect")
         {
             var timer = new Timer { Interval = 8000 };
