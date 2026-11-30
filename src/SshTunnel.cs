@@ -37,7 +37,7 @@ class MainForm : Form
     static string InboundOverride;
 
     TextBox host = new TextBox(), port = new TextBox(), user = new TextBox(), pass = new TextBox(), key = new TextBox(),
-        refresh = new TextBox(), direct = new TextBox(), log = new TextBox();
+        refresh = new TextBox(), udp = new TextBox(), direct = new TextBox(), log = new TextBox();
     Button connectBtn = new Button(), browseBtn = new Button();
     Label status = new Label();
     NotifyIcon tray = new NotifyIcon();
@@ -50,7 +50,7 @@ class MainForm : Form
     MainForm()
     {
         Text = "SSH Tunnel";
-        ClientSize = new Size(460, 580);
+        ClientSize = new Size(460, 612);
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
         Icon = SystemIcons.Shield;
@@ -74,6 +74,9 @@ class MainForm : Form
         AddRow("Refresh (min)", refresh, ref y);
         refresh.Width = 50;
         Controls.Add(new Label { Text = "new SSH connection every N min, 0 = only when slow", Left = 156, Top = y - 29, Width = 300 });
+        AddRow("UDP port", udp, ref y);
+        udp.Width = 50;
+        Controls.Add(new Label { Text = "server-side SOCKS port for UDP, 0 = block UDP", Left = 156, Top = y - 29, Width = 300 });
 
         Controls.Add(new Label { Text = "Direct domains (one per line, *.example.com allowed)", Left = 12, Top = y + 3, Width = 400 });
         y += 24;
@@ -131,7 +134,7 @@ class MainForm : Form
         if (InvokeRequired) { BeginInvoke((Action)UpdateUi); return; }
         var s = cur;
         connectBtn.Text = s != null ? "Disconnect" : "Connect";
-        foreach (var c in new Control[] { host, port, user, pass, key, browseBtn, refresh, direct }) c.Enabled = s == null;
+        foreach (var c in new Control[] { host, port, user, pass, key, browseBtn, refresh, udp, direct }) c.Enabled = s == null;
         if (s == null) { status.Text = "Disconnected"; status.ForeColor = Color.Gray; }
         else if (!Running(s.Outer)) { status.Text = "Restarting (traffic blocked)"; status.ForeColor = Color.DarkOrange; }
         else if (s.LastMs == -2) { status.Text = "Connecting SSH..."; status.ForeColor = Color.DarkOrange; }
@@ -156,7 +159,7 @@ class MainForm : Form
 
     void Connect()
     {
-        int p, r;
+        int p, r, u;
         if (host.Text.Trim() == "" || user.Text.Trim() == "" || !int.TryParse(port.Text, out p))
         {
             MessageBox.Show("Host, port and user are required.");
@@ -170,6 +173,11 @@ class MainForm : Form
         if (!int.TryParse(refresh.Text, out r) || r < 0)
         {
             MessageBox.Show("Refresh must be a number of minutes (0 to disable).");
+            return;
+        }
+        if (!int.TryParse(udp.Text, out u) || u < 0 || u > 65535)
+        {
+            MessageBox.Show("UDP port must be 0-65535 (0 blocks UDP).");
             return;
         }
         IPAddress ip;
@@ -188,8 +196,8 @@ class MainForm : Form
         s.Ports[0] = FreePort();
         s.Ports[1] = FreePort();
         string dns = LocalDns();
-        File.WriteAllText(OuterPath, BuildOuter(s, ip, dns));
-        for (int i = 0; i < 2; i++) File.WriteAllText(InnerPath(i), BuildInner(s.Ports[i], ip.ToString(), p));
+        File.WriteAllText(OuterPath, BuildOuter(s, ip, dns, u > 0));
+        for (int i = 0; i < 2; i++) File.WriteAllText(InnerPath(i), BuildInner(s.Ports[i], ip.ToString(), p, u));
         Log("Server " + host.Text.Trim() + " -> " + ip + ", direct DNS " + dns);
         Begin(s);
     }
@@ -543,7 +551,7 @@ class MainForm : Form
         return string.Join(", ", parts);
     }
 
-    string BuildOuter(Session s, IPAddress server, string dns)
+    string BuildOuter(Session s, IPAddress server, string dns, bool udpOn)
     {
         string match = DomainMatch();
         string serverCidr = server + (server.AddressFamily == AddressFamily.InterNetwork ? "/32" : "/128");
@@ -577,7 +585,7 @@ class MainForm : Form
       {""protocol"": ""dns"", ""action"": ""hijack-dns""},
       {""ip_is_private"": true, ""outbound"": ""direct""},
       " + (match == "" ? "" : "{" + match + @", ""outbound"": ""direct""},
-      ") + @"{""network"": ""udp"", ""action"": ""reject""}
+      ") + (udpOn ? @"{""network"": ""udp"", ""port"": 443, ""action"": ""reject""}" : @"{""network"": ""udp"", ""action"": ""reject""}") + @"
     ],
     ""final"": ""proxy"",
     ""auto_detect_interface"": true,
@@ -587,16 +595,20 @@ class MainForm : Form
 }";
     }
 
-    string BuildInner(int listenPort, string server, int serverPort)
+    string BuildInner(int listenPort, string server, int serverPort, int udpPort)
     {
         var auth = key.Text.Trim() != ""
             ? "\"private_key_path\": " + Q(key.Text.Trim()) + (pass.Text != "" ? ", \"password\": " + Q(pass.Text) : "")
             : "\"password\": " + Q(pass.Text);
+        string uot = udpPort == 0 ? "" : @",
+    {""type"": ""socks"", ""tag"": ""uot"", ""server"": ""127.0.0.1"", ""server_port"": " + udpPort + @", ""udp_over_tcp"": true, ""detour"": ""ssh""}";
         return @"{
   ""log"": {""level"": ""warn"", ""timestamp"": false},
   ""inbounds"": [{""type"": ""socks"", ""tag"": ""in"", ""listen"": ""127.0.0.1"", ""listen_port"": " + listenPort + @"}],
-  ""outbounds"": [{""type"": ""ssh"", ""tag"": ""ssh"", ""server"": " + Q(server) + @", ""server_port"": " + serverPort + @", ""user"": " + Q(user.Text.Trim()) + @", " + auth + @"}],
-  ""route"": {""final"": ""ssh""}
+  ""outbounds"": [
+    {""type"": ""ssh"", ""tag"": ""ssh"", ""server"": " + Q(server) + @", ""server_port"": " + serverPort + @", ""user"": " + Q(user.Text.Trim()) + @", " + auth + @"}" + uot + @"
+  ],
+  ""route"": {""rules"": [" + (udpPort == 0 ? "" : @"{""network"": ""udp"", ""outbound"": ""uot""}") + @"], ""final"": ""ssh""}
 }";
     }
 
@@ -629,6 +641,7 @@ class MainForm : Form
     {
         port.Text = "22";
         refresh.Text = "20";
+        udp.Text = "0";
         if (!File.Exists(SettingsPath)) return;
         var kv = ReadIni(SettingsPath);
         string v;
@@ -637,6 +650,7 @@ class MainForm : Form
         if (kv.TryGetValue("user", out v)) user.Text = v;
         if (kv.TryGetValue("key", out v)) key.Text = v;
         if (kv.TryGetValue("refresh", out v)) refresh.Text = v;
+        if (kv.TryGetValue("udp", out v)) udp.Text = v;
         if (kv.TryGetValue("direct", out v)) direct.Text = v.Replace(",", "\r\n");
         if (kv.TryGetValue("pass", out v) && v != "")
         {
@@ -651,7 +665,7 @@ class MainForm : Form
         var domains = direct.Lines.Select(l => l.Trim()).Where(l => l != "");
         File.WriteAllLines(SettingsPath, new[] {
             "host=" + host.Text.Trim(), "port=" + port.Text.Trim(), "user=" + user.Text.Trim(), "key=" + key.Text.Trim(),
-            "pass=" + enc, "refresh=" + refresh.Text.Trim(), "direct=" + string.Join(",", domains)
+            "pass=" + enc, "refresh=" + refresh.Text.Trim(), "udp=" + udp.Text.Trim(), "direct=" + string.Join(",", domains)
         });
     }
 

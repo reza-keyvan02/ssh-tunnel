@@ -15,7 +15,13 @@ Portable Windows app that routes all traffic through an SSH server (TUN, not a p
 
 Uses the .NET Framework 4 compiler that ships with Windows. Run `SshTunnel.exe` with `sing-box.exe` next to it (needs admin).
 
+## UDP
+
+SSH carries only TCP. To tunnel UDP, run `server/install-uot.sh [port]` on the server (no root needed, default port 10800): it starts sing-box with a SOCKS listener on `127.0.0.1` only. Put that port in the app's "UDP port" field; UDP then travels as UDP-over-TCP inside the SSH connection. QUIC (UDP 443) stays blocked so browsers use TCP. With "UDP port" 0, all UDP except to direct domains is blocked.
+
+Test UDP with the harness: `test\out\Harness.exe 18080 18123 <host> 22 <user> <key> 0 10800`, then `test\udp-probe.ps1 -Port 18123` (NTP through the tunnel).
+
 ## Limits
 
-- UDP is not tunneled (SSH carries TCP only); it is blocked, except to direct domains.
+- UDP over TCP suffers under packet loss (games, calls may stutter).
 - SSH host key is not verified; encrypted private keys are not supported.
