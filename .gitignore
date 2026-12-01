@@ -6,3 +6,5 @@ slot*.json
 *.log
 test/out/
 obj/
+dist/
+*.zip
