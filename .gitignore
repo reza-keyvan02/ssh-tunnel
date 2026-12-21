@@ -1,0 +1,10 @@
+*.exe
+settings.ini
+state.ini
+run.json
+slot*.json
+*.log
+test/out/
+obj/
+dist/
+*.zip
